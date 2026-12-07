@@ -1,29 +1,24 @@
 # Web File Manager (real FTP/SFTP client)
 
-This replaces the earlier browser-only mockup. It's now a real two-part app:
+A FileZilla-style FTP / FTPS / SFTP file manager that runs in the browser. The
+Node.js backend (`server.js`, `lib/`, `routes/`) opens the real connections;
+the frontend is in `public/`.
 
-- **Backend** (`server.js` + `lib/` + `routes/`): a Node.js/Express server that
-  opens actual FTP sockets (via `basic-ftp`) and SFTP sockets (via
-  `ssh2-sftp-client`) and does the real listing/upload/download/delete/chmod
-  work. This is the part browsers can't do directly — an FTP/SFTP connection
-  has to originate from a server, not from JavaScript running in someone's
-  tab. This is what you'll deploy to your VPS.
-- **Frontend** (`public/index.html`): the same look and toolbar as before,
-  but every action now calls the backend's REST API instead of touching a
-  fake in-memory filesystem.
+## Features
 
-## What's real now
+- Browse with a folder tree, breadcrumbs, back/forward, filter and sortable
+  columns (size, permissions, owner, modified date).
+- Upload files and folders (button or drag-and-drop), in resumable 8 MB chunks.
+- Download single files (streamed, resumable) or any selection as a ZIP.
+- Create, rename, copy, move (also by dragging onto a folder) and delete.
+- Permissions editor, with recursive apply to files, folders or both.
+- Transfer queue with progress, speed, cancel and retry, plus a message log.
+- Quick connect and a Site Manager (passwords encrypted at rest).
+- Light, dark and follow-system themes; works on phones.
+- Several connections per user, automatic reconnect.
 
-- Site Manager saves connections **server-side**, passwords encrypted at
-  rest (AES-256-GCM, keyed from `SESSION_SECRET`) — not just in the browser.
-- "Connect" opens a genuine FTP or SFTP session on the VPS and keeps it
-  alive for your browser session (closed automatically after 30 minutes
-  idle, or when you disconnect/log out).
-- Browsing, upload (files and whole folders, preserving structure),
-  download-as-ZIP (streamed, not built in the browser), delete (recursive
-  for folders), and permissions/chmod (with the same recursive-apply prompt)
-  all hit the live remote server.
-- A simple login screen gates the whole tool, since it's exposed on your VPS.
+Keyboard: Ctrl+A/C/X/V, Delete, F2 (rename), Enter, Backspace (parent), Esc,
+Alt+Left/Right. Right-click (or the ⋯ button) for the item menu.
 
 ## 1. Local setup / first run
 
@@ -114,8 +109,10 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_http_version 1.1;
+        proxy_buffering off;          # stream large downloads
+        proxy_read_timeout 600s;
     }
-    client_max_body_size 2048M;   # raise this if you'll upload large files
+    client_max_body_size 16M;     # uploads arrive in 8 MB chunks
 }
 ```
 
@@ -136,43 +133,31 @@ extra inbound ports are needed on the VPS for that.
 
 ## Notes and limitations
 
-- **FTP permissions (`SITE CHMOD`)**: not every FTP server implements this
-  command. If a remote server rejects it, the Permissions action will report
-  a per-item error rather than silently failing.
-- **Passive-mode FTP**: `basic-ftp` uses passive mode by default, which
-  works through most NATs/firewalls without extra configuration on your end.
-- **Sessions are in-memory**: restarting the Node process logs everyone out
-  and drops any open FTP/SFTP connections (saved sites in `data/sites.json`
-  are unaffected). Fine for a single-VPS deployment; if you ever run more
-  than one Node instance behind a load balancer, swap in a shared session
-  store (e.g. `connect-redis`).
-- **One login covers the whole tool.** It's meant for personal/team use on
-  your own VPS, not as a multi-tenant product — everyone who logs in shares
-  the same saved Site Manager entries.
-- Feature set intentionally matches the original mockup: browse, upload
-  (files/folders), download-as-ZIP, delete, and chmod. Things FileZilla has
-  that this doesn't (yet): drag-and-drop, transfer queue/progress bars,
-  rename-in-place, and resuming interrupted transfers.
+- **Disk space:** uploads, copies and ZIP downloads are staged on the web
+  server's temp disk (see `TEMP_DIR` in `.env.example`), so it needs free space
+  at least equal to the largest transfer. Finished ZIPs are kept for 30 minutes.
+- **Copy** goes through the web server (download, then upload), because FTP and
+  SFTP have no standard server-side copy.
+- **FTP permissions** use `SITE CHMOD`, which not every server supports.
+- **FTPS certificates are verified.** For a self-signed certificate, tick
+  "Allow untrusted certificate" on that site. Only explicit TLS is supported.
+- **SFTP** uses password login. The server's host key is not verified.
+- **Symbolic links** are never followed by recursive delete, ZIP or copy.
+- **Sessions are in memory:** restarting Node logs everyone out.
+- **One login covers the whole tool;** everyone who logs in shares the saved sites.
 
 ## Project layout
 
 ```
-filemanager/
-  server.js              Express app entry point, sessions, routing
-  lib/
-    ftpAdapter.js         basic-ftp wrapped into a common interface
-    sftpAdapter.js         ssh2-sftp-client wrapped the same way
-    connectionManager.js  one live socket per logged-in session
-    sitesStore.js         encrypted-at-rest saved connections
-    crypto.js             AES-256-GCM helpers
-  routes/
-    auth.js               login/logout/session
-    sites.js               Site Manager CRUD
-    files.js               list/upload/download/delete/chmod/zip
-  public/
-    index.html             the frontend (login screen + file manager UI)
-  scripts/
-    hash-password.js       generates ADMIN_PASSWORD_HASH
-  data/
-    sites.json              created at runtime, gitignored
+server.js                  Express app, security headers, sessions
+routes/  auth.js           login with rate limiting
+         sites.js          Site Manager
+         files.js          browsing, operations, downloads, job status
+         uploads.js        chunked uploads
+lib/     connectionManager.js  connection pool and reconnect
+         ftpAdapter.js, sftpAdapter.js, baseAdapter.js
+         operations.js     recursive delete, chmod, copy, move, ZIP
+         jobs.js, staging.js, paths.js, errors.js, siteConfig.js
+         sitesStore.js, crypto.js, progressStream.js
+public/  index.html, styles.css, theme.js, js/
 ```
